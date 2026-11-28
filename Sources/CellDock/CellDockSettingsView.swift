@@ -54,6 +54,7 @@ struct CellDockSettingsView: View {
     @State private var selectedCategory: Category = .general
     @State private var didResolveInitialCategory = false
     @State private var isConfirmingVerificationAutoDelete = false
+    @State private var isConfirmingSMSStorageAutoCleanup = false
     @State private var isConfirmingAutomaticRecording = false
     @State private var soundImportError: String?
     @State private var microphoneAuthorizationStatus =
@@ -101,6 +102,14 @@ struct CellDockSettingsView: View {
             }
         } message: {
             Text("验证码短信被标记已读 30 分钟后，将从模块/SIM 和本地永久删除，无法撤销。")
+        }
+        .alert("开启短信存储自动清理？", isPresented: $isConfirmingSMSStorageAutoCleanup) {
+            Button("取消", role: .cancel) { }
+            Button("开启", role: .destructive) {
+                appState.setAutoCleanSMSStorage(true)
+            }
+        } message: {
+            Text("模组中的短信超过 30 天后会自动清理；存储满时会清理最旧短信，释放至少 20 个存储位。CellDock 本地历史会保留。")
         }
         .alert("开启通话自动录音？", isPresented: $isConfirmingAutomaticRecording) {
             Button("取消", role: .cancel) { }
@@ -523,6 +532,24 @@ struct CellDockSettingsView: View {
 
             settingsSection(title: L10n.tr("短信处理")) {
                 VStack(spacing: 12) {
+                    settingRow(
+                        title: L10n.tr("模组短信自动清理"),
+                        detail: L10n.tr("模组副本保留 30 天；存储满时清理最旧短信并释放至少 20 个存储位。本地历史保留。")
+                    ) {
+                        Toggle("模组短信自动清理", isOn: Binding(
+                            get: { appState.autoCleanSMSStorage },
+                            set: { enabled in
+                                if enabled {
+                                    isConfirmingSMSStorageAutoCleanup = true
+                                } else {
+                                    appState.setAutoCleanSMSStorage(false)
+                                }
+                            }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.adaptiveGlass)
+                    }
+
                     settingRow(
                         title: L10n.tr("已读验证码自动删除"),
                         detail: L10n.tr("标记已读 30 分钟后，从模块/SIM 与本地永久删除")

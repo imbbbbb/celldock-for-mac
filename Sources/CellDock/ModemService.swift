@@ -47,6 +47,7 @@ func celldockModemStreamCallback(
 final class ModemService {
     var onSnapshot: ((ModemSnapshot) -> Void)?
     var onMessages: (([SMSMessage], Bool) -> Void)?
+    var onMessageStorageUsage: ((SMSStorageUsage) -> Void)?
     var onCallSnapshot: ((CallSnapshot) -> Void)?
 
     private struct PendingMessageLocation {
@@ -119,6 +120,7 @@ final class ModemService {
     private var expectedRestartObservedDisconnect = false
     private var isRunning = false
     private var currentMessageStorage: String?
+    private var nextMessageStorageUsagePollAt = Date.distantPast
     private var readableMessageStorages: [String] = []
     private var observedMessageStorages: Set<String> = []
     private var pendingMessageLocations: [PendingMessageLocation] = []
@@ -3288,6 +3290,16 @@ final class ModemService {
             publishMessages(messages, isInitial: isInitialStorageSync)
         }
         if let originalStorage { _ = selectMessageStorage(originalStorage) }
+        if Date() >= nextMessageStorageUsagePollAt {
+            nextMessageStorageUsagePollAt = Date().addingTimeInterval(60)
+            let usageResponse = command("AT+CPMS?", timeout: 3_000)
+            if usageResponse.isSuccess,
+               let usage = ATResponseParser.parseCPMSUsage(usageResponse.output) {
+                DispatchQueue.main.async { [weak self] in
+                    self?.onMessageStorageUsage?(usage)
+                }
+            }
+        }
     }
 
     private func readPendingEvents(timeout: Int32 = 25) -> String {

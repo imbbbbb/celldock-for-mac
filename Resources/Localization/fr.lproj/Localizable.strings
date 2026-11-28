@@ -1422,6 +1422,13 @@
 "数据服务" = "Service de données";
 "语音服务" = "Service vocal";
 "短信服务" = "Service SMS";
+"无法连接模组，短信仍保留在本机，未确认删除模组副本。" = "Impossible de joindre le module. Le SMS reste sur ce Mac ; sa suppression du module n’est pas confirmée.";
+"未能从模组删除短信；本机记录已保留。%@" = "Impossible de supprimer le SMS du module ; la copie locale a été conservée. %@";
+"模组副本保留 30 天；存储满时清理最旧短信并释放至少 20 个存储位。本地历史保留。" = "Les copies du module sont conservées pendant 30 jours. Lorsque le stockage est plein, les SMS les plus anciens sont supprimés pour libérer au moins 20 emplacements. L’historique local est conservé.";
+"模组短信自动清理" = "Nettoyage automatique des SMS du module";
+"正在从模组中删除 %lld 条短信…" = "Suppression de %lld SMS du module…";
+"短信已从模组删除。" = "SMS supprimé du module.";
+"短信自动清理失败，模组副本仍可能占用空间。%@" = "Échec du nettoyage automatique des SMS ; les copies du module peuvent encore occuper de l’espace. %@";
 "可能仅数据" = "Données uniquement probable";
 "语音能力未知" = "Capacité vocale inconnue";
 "该 SIM 可能仅支持数据，未检测到可用语音服务。" = "Cette SIM est peut-être réservée aux données ; aucun service vocal disponible n’a été détecté.";

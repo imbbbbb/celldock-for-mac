@@ -1639,3 +1639,10 @@
 "打开完整通话页面" = "Open full call view";
 "收起通话控制" = "Collapse call controls";
 "双击打开完整通话页面" = "Double-click to open the full call view";
+"无法连接模组，短信仍保留在本机，未确认删除模组副本。" = "The module is unavailable. The SMS remains on this Mac; deletion from the module is unconfirmed.";
+"未能从模组删除短信；本机记录已保留。%@" = "Could not delete the SMS from the module; the local copy was kept. %@";
+"模组副本保留 30 天；存储满时清理最旧短信并释放至少 20 个存储位。本地历史保留。" = "Module copies are kept for 30 days. When storage is full, the oldest SMS are removed to free at least 20 slots. Local history is kept.";
+"模组短信自动清理" = "Automatic module SMS cleanup";
+"正在从模组中删除 %lld 条短信…" = "Deleting %lld SMS from the module…";
+"短信已从模组删除。" = "SMS deleted from the module.";
+"短信自动清理失败，模组副本仍可能占用空间。%@" = "Automatic SMS cleanup failed; module copies may still use storage. %@";
