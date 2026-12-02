@@ -860,6 +860,22 @@ struct ModemPDUReference: Codable, Hashable {
     }
 }
 
+struct SMSStorageUsage: Equatable {
+    let storage: String
+    let used: Int
+    let capacity: Int
+
+    var isFull: Bool { capacity > 0 && used >= capacity }
+
+    func subtracting(_ deletedSlots: Int) -> SMSStorageUsage {
+        SMSStorageUsage(
+            storage: storage,
+            used: max(0, used - max(0, deletedSlots)),
+            capacity: capacity
+        )
+    }
+}
+
 enum SMSDeletionPlanner {
     static func orderedTargets(from references: [ModemPDUReference]) -> [ModemPDUReference] {
         var seen: Set<ModemPDUReference> = []

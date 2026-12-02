@@ -430,6 +430,23 @@ enum ATResponseParser {
         return ["SM", "ME", "MT"].contains(storage) ? storage : nil
     }
 
+    static func parseCPMSUsage(_ response: String) -> SMSStorageUsage? {
+        guard let line = normalizedLines(response).first(where: { $0.hasPrefix("+CPMS:") }) else {
+            return nil
+        }
+        let fields = splitCSV(String(line.dropFirst("+CPMS:".count)))
+        guard fields.count >= 3,
+              let used = Int(fields[1]),
+              let capacity = Int(fields[2]),
+              capacity >= 0,
+              used >= 0 else {
+            return nil
+        }
+        let storage = unquote(fields[0]).uppercased()
+        guard ["SM", "ME", "MT"].contains(storage) else { return nil }
+        return SMSStorageUsage(storage: storage, used: used, capacity: capacity)
+    }
+
     static func splitCSV(_ value: String) -> [String] {
         var fields: [String] = []
         var current = ""

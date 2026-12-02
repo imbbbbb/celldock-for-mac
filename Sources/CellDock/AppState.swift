@@ -55,6 +55,7 @@ final class AppState: ObservableObject {
     @Published private(set) var requestedMessageDetailID: SMSMessage.ID?
     @Published private(set) var hideMenuBarIconWhenDisconnected: Bool
     @Published private(set) var autoDeleteReadVerificationMessages: Bool
+    @Published private(set) var autoCleanSMSStorage: Bool
     @Published private(set) var automaticallyRecordCalls: Bool
     @Published private(set) var isPresentationPrivacyEnabled: Bool
     @Published private(set) var isMenuBarStatusItemVisible: Bool
@@ -87,6 +88,9 @@ final class AppState: ObservableObject {
     private var deletingMessageIDs: Set<SMSMessage.ID> = []
     private var verificationAutoDeleteTask: Task<Void, Never>?
     private var verificationAutoDeleteRetryDates: [SMSMessage.ID: Date] = [:]
+    private var smsStorageUsageByModuleID: [CellularModuleID: SMSStorageUsage] = [:]
+    private var smsStorageCleanupInFlight: Set<CellularModuleID> = []
+    private var smsStorageCleanupRetryDates: [CellularModuleID: Date] = [:]
     private var transientDismissalTask: Task<Void, Never>?
     private var cellularLinkRecoveryTask: Task<Void, Never>?
     private var cellularLinkRecoveryInFlight = false
@@ -119,6 +123,7 @@ final class AppState: ObservableObject {
     private static let showsMenuBarNetworkSpeedKey = "ShowsMenuBarNetworkSpeed.v1"
     private static let autoDeleteReadVerificationMessagesKey =
         "AutoDeleteReadVerificationMessages.v1"
+    private static let autoCleanSMSStorageKey = "AutoCleanSMSStorage.v1"
     private static let automaticallyRecordCallsKey = "AutomaticallyRecordCalls.v1"
 
     init() {
@@ -128,6 +133,7 @@ final class AppState: ObservableObject {
         autoDeleteReadVerificationMessages = UserDefaults.standard.bool(
             forKey: Self.autoDeleteReadVerificationMessagesKey
         )
+        autoCleanSMSStorage = UserDefaults.standard.bool(forKey: Self.autoCleanSMSStorageKey)
         automaticallyRecordCalls = UserDefaults.standard.bool(
             forKey: Self.automaticallyRecordCallsKey
         )
@@ -603,6 +609,10 @@ final class AppState: ObservableObject {
                 isInitialSync: isInitialSync
             )
         }
+        modemService.onMessageStorageUsage = { [weak self] usage in
+            guard let self else { return }
+            self.updateSMSStorageUsage(usage, moduleID: self.activeCommunicationModuleID)
+        }
         modemService.onCallSnapshot = { [weak self] snapshot in
             guard let self else { return }
             self.handleCallSnapshot(
@@ -925,6 +935,9 @@ final class AppState: ObservableObject {
                 isInitialSync: isInitialSync
             )
         }
+        service.onMessageStorageUsage = { [weak self] usage in
+            self?.updateSMSStorageUsage(usage, moduleID: id)
+        }
         service.onCallSnapshot = { [weak self] snapshot in
             self?.handleCallSnapshot(snapshot, moduleID: id)
         }
@@ -949,6 +962,7 @@ final class AppState: ObservableObject {
             messages = updatedMessages
             scheduleVerificationAutoDelete()
         }
+        scheduleSMSStorageAutoCleanup(moduleID: moduleID)
         guard !isInitialSync else { return }
         for message in newMessages {
             alertSounds.playMessageAlert()
@@ -2153,6 +2167,146 @@ final class AppState: ObservableObject {
         scheduleVerificationAutoDelete()
     }
 
+    func setAutoCleanSMSStorage(_ enabled: Bool) {
+        guard autoCleanSMSStorage != enabled else { return }
+        autoCleanSMSStorage = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.autoCleanSMSStorageKey)
+        smsStorageCleanupRetryDates.removeAll()
+        guard enabled else { return }
+        for (moduleID, usage) in Array(smsStorageUsageByModuleID) {
+            updateSMSStorageUsage(usage, moduleID: moduleID)
+        }
+    }
+
+    private func updateSMSStorageUsage(_ usage: SMSStorageUsage, moduleID: CellularModuleID) {
+        smsStorageUsageByModuleID[moduleID] = usage
+        scheduleSMSStorageAutoCleanup(moduleID: moduleID)
+    }
+
+    private func scheduleSMSStorageAutoCleanup(
+        moduleID: CellularModuleID,
+        now: Date = Date()
+    ) {
+        guard autoCleanSMSStorage,
+              !smsStorageCleanupInFlight.contains(moduleID),
+              now >= (smsStorageCleanupRetryDates[moduleID] ?? .distantPast),
+              deletingMessageIDs.isEmpty,
+              let usage = smsStorageUsageByModuleID[moduleID],
+              let service = modemService(for: moduleID) else {
+            return
+        }
+
+        let moduleIsBusy = call.hasCall ||
+            moduleCallSnapshots[moduleID]?.hasCall == true ||
+            isChangingCall ||
+            isSendingMessage ||
+            isExecutingAT ||
+            isChangingIncomingCallSetting ||
+            isConfiguringECM ||
+            isConvertingModuleIdentity ||
+            !moduleSnapshot(for: moduleID).isConnected
+        guard !moduleIsBusy else { return }
+
+        let eligible = messageStore.messages
+            .filter { message in
+                message.moduleID == moduleID &&
+                    !message.isOutgoing &&
+                    !message.effectiveModemReferences.isEmpty
+            }
+            .sorted { lhs, rhs in
+                if lhs.timestamp == rhs.timestamp { return lhs.firstSeenAt < rhs.firstSeenAt }
+                return lhs.timestamp < rhs.timestamp
+            }
+
+        let expirationDate = now.addingTimeInterval(-30 * 24 * 60 * 60)
+        let expired = eligible.filter { $0.timestamp <= expirationDate }
+        var candidates = expired
+        var plannedIDs = Set(expired.map(\.id))
+        var plannedSlots = expired.reduce(0) { $0 + $1.effectiveModemReferences.count }
+        if usage.isFull && plannedSlots < 20 {
+            for message in eligible where !plannedIDs.contains(message.id) {
+                candidates.append(message)
+                plannedIDs.insert(message.id)
+                plannedSlots += message.effectiveModemReferences.count
+                if plannedSlots >= 20 { break }
+            }
+        }
+        guard !candidates.isEmpty else { return }
+
+        smsStorageCleanupInFlight.insert(moduleID)
+        let fullCleanupTargetSlots = usage.isFull ? max(20, plannedSlots) : 0
+        cleanNextSMSStorageCandidate(
+            candidates,
+            index: 0,
+            moduleID: moduleID,
+            service: service,
+            fullCleanupTargetSlots: fullCleanupTargetSlots,
+            freedSlots: 0
+        )
+    }
+
+    private func cleanNextSMSStorageCandidate(
+        _ candidates: [SMSMessage],
+        index: Int,
+        moduleID: CellularModuleID,
+        service: ModemService,
+        fullCleanupTargetSlots: Int,
+        freedSlots: Int
+    ) {
+        guard autoCleanSMSStorage else {
+            smsStorageCleanupInFlight.remove(moduleID)
+            return
+        }
+        if index >= candidates.count ||
+            (fullCleanupTargetSlots > 0 && freedSlots >= fullCleanupTargetSlots) {
+            smsStorageCleanupInFlight.remove(moduleID)
+            if freedSlots > 0, let usage = smsStorageUsageByModuleID[moduleID] {
+                smsStorageUsageByModuleID[moduleID] = usage.subtracting(freedSlots)
+            }
+            return
+        }
+
+        let candidate = candidates[index]
+        guard let current = messageStore.messages.first(where: { $0.id == candidate.id }),
+              !current.effectiveModemReferences.isEmpty else {
+            cleanNextSMSStorageCandidate(
+                candidates,
+                index: index + 1,
+                moduleID: moduleID,
+                service: service,
+                fullCleanupTargetSlots: fullCleanupTargetSlots,
+                freedSlots: freedSlots
+            )
+            return
+        }
+        let references = current.effectiveModemReferences
+        deletingMessageIDs.insert(current.id)
+        service.deleteMessage(references: references) { [weak self] result in
+            guard let self else { return }
+            self.deletingMessageIDs.remove(current.id)
+            switch result {
+            case .success:
+                self.messageStore.clearModemReferences(for: current.id)
+                self.messages = self.messageStore.messages
+                self.cleanNextSMSStorageCandidate(
+                    candidates,
+                    index: index + 1,
+                    moduleID: moduleID,
+                    service: service,
+                    fullCleanupTargetSlots: fullCleanupTargetSlots,
+                    freedSlots: freedSlots + references.count
+                )
+            case let .failure(details):
+                self.smsStorageCleanupInFlight.remove(moduleID)
+                self.smsStorageCleanupRetryDates[moduleID] = Date().addingTimeInterval(5 * 60)
+                self.presentTransientMessage(
+                    L10n.tr("短信自动清理失败，模组副本仍可能占用空间。%@", details),
+                    isError: true
+                )
+            }
+        }
+    }
+
     func setAutomaticallyRecordCalls(_ enabled: Bool) {
         guard automaticallyRecordCalls != enabled else { return }
         automaticallyRecordCalls = enabled
@@ -2551,7 +2705,7 @@ final class AppState: ObservableObject {
         for message in conversation.messages {
             delete(message, automatically: false, announcing: false)
         }
-        presentTransientMessage(L10n.tr("已删除 %lld 条短信。", Int64(count)))
+        presentTransientMessage(L10n.tr("正在从模组中删除 %lld 条短信…", Int64(count)))
     }
 
     /// `announcing` is false for bulk deletion, which reports once at the end
@@ -2566,24 +2720,21 @@ final class AppState: ObservableObject {
             return
         }
         let references = currentMessage.effectiveModemReferences
-        if !automatically {
-            messageStore.remove(id: currentMessage.id)
-            messages = messageStore.messages
-            verificationAutoDeleteRetryDates.removeValue(forKey: currentMessage.id)
-            if announcing {
-                presentTransientMessage(L10n.tr("短信已删除。"))
-            }
-            if references.isEmpty {
-                deletingMessageIDs.remove(currentMessage.id)
-                DispatchQueue.main.async { [weak self] in self?.scheduleVerificationAutoDelete() }
-                return
-            }
+        func removeLocalCopy() {
+            self.messageStore.remove(id: currentMessage.id)
+            self.messages = self.messageStore.messages
+            self.verificationAutoDeleteRetryDates.removeValue(forKey: currentMessage.id)
+        }
+        if !automatically, references.isEmpty {
+            removeLocalCopy()
+            deletingMessageIDs.remove(currentMessage.id)
+            if announcing { presentTransientMessage(L10n.tr("短信已删除。")) }
+            DispatchQueue.main.async { [weak self] in self?.scheduleVerificationAutoDelete() }
+            return
         }
         if automatically, references.isEmpty {
-            messageStore.remove(id: currentMessage.id)
-            messages = messageStore.messages
+            removeLocalCopy()
             deletingMessageIDs.remove(currentMessage.id)
-            verificationAutoDeleteRetryDates.removeValue(forKey: currentMessage.id)
             DispatchQueue.main.async { [weak self] in self?.scheduleVerificationAutoDelete() }
             return
         }
@@ -2591,6 +2742,11 @@ final class AppState: ObservableObject {
             deletingMessageIDs.remove(currentMessage.id)
             if automatically {
                 verificationAutoDeleteRetryDates[currentMessage.id] = Date().addingTimeInterval(5 * 60)
+            } else {
+                presentTransientMessage(
+                    L10n.tr("无法连接模组，短信仍保留在本机，未确认删除模组副本。"),
+                    isError: true
+                )
             }
             scheduleVerificationAutoDelete()
             return
@@ -2600,16 +2756,22 @@ final class AppState: ObservableObject {
         ) { [weak self] result in
             guard let self else { return }
             self.deletingMessageIDs.remove(currentMessage.id)
-            if automatically, case .success = result {
-                self.messageStore.remove(id: currentMessage.id)
-                self.messages = self.messageStore.messages
-                self.verificationAutoDeleteRetryDates.removeValue(forKey: currentMessage.id)
-            } else if automatically, case .failure = result {
-                self.verificationAutoDeleteRetryDates[currentMessage.id] =
-                    Date().addingTimeInterval(5 * 60)
-            }
-            if !automatically, case let .failure(message) = result {
-                NSLog("CellDock hid a deleted SMS locally but module cleanup failed: %@", message)
+            switch result {
+            case .success:
+                removeLocalCopy()
+                if !automatically, announcing {
+                    self.presentTransientMessage(L10n.tr("短信已从模组删除。"))
+                }
+            case let .failure(details):
+                if automatically {
+                    self.verificationAutoDeleteRetryDates[currentMessage.id] =
+                        Date().addingTimeInterval(5 * 60)
+                } else {
+                    self.presentTransientMessage(
+                        L10n.tr("未能从模组删除短信；本机记录已保留。%@", details),
+                        isError: true
+                    )
+                }
             }
             self.scheduleVerificationAutoDelete()
         }

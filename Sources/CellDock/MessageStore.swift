@@ -172,6 +172,15 @@ final class MessageStore: ObservableObject {
         if changed { save() }
     }
 
+    func clearModemReferences(for id: SMSMessage.ID) {
+        guard let index = messages.firstIndex(where: { $0.id == id }),
+              (!messages[index].effectiveModemReferences.isEmpty ||
+                !messages[index].modemIndices.isEmpty ||
+                messages[index].modemStorage != nil) else { return }
+        messages[index].clearModemReferences()
+        save()
+    }
+
     private func load() {
         let decoded = decodeMessages(at: fileURL) ?? decodeMessages(at: backupURL)
         guard let decoded else {
